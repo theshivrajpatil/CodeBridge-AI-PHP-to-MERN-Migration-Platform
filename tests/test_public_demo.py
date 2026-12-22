@@ -156,7 +156,7 @@ class FrontendSafetyNoticeTests(unittest.TestCase):
 class VercelConfigTests(unittest.TestCase):
     def test_vercel_json_routes_everything_to_the_function(self):
         config = json.loads((PROJECT_ROOT / "vercel.json").read_text(encoding="utf-8"))
-        self.assertIn({"source": "/(.*)", "destination": "/api/index"}, config["rewrites"])
+        self.assertIn({"source": "/(.*)", "destination": "/api/index?__path=/$1"}, config["rewrites"])
         self.assertIn("api/index.py", config["functions"])
 
     def test_entry_point_exports_the_fastapi_app(self):
