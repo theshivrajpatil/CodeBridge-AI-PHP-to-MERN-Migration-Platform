@@ -1,11 +1,14 @@
 import json, re, os, tempfile
 from pathlib import Path
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from app.migration_units import approval_store_path, approval_store_lock, load_approval_store, save_approval_store, apply_decision, validate_unit_sources
 from app.config import PROJECT_ROOT, WORKSPACE, DEFAULT_MODEL, DEFAULT_OLLAMA_URL, MAX_FILE_BYTES
+from app.demo_mode import (is_public_demo, demo_block_reason, resolve_demo_path, default_example, deployment_info,
+                           SECURITY_HEADERS, GENERATION_DEMO_MESSAGE)
 from app.scanner import scan_repository
 from app.planner import build_plan
 from app.migration_spec import build_migration_spec
@@ -27,7 +30,11 @@ except ImportError:
 MODEL_MANAGER = ModelManager(PROJECT_ROOT / "config" / "models.json")
 AGENT_ORCHESTRATOR = AgentOrchestrator()
 
-app = FastAPI(title="CodeBridge AI", version="0.16.0")
+_PUBLIC_DEMO_AT_START = is_public_demo()
+app = FastAPI(title="CodeBridge AI", version="0.16.0",
+              docs_url=None if _PUBLIC_DEMO_AT_START else "/docs",
+              redoc_url=None if _PUBLIC_DEMO_AT_START else "/redoc",
+              openapi_url=None if _PUBLIC_DEMO_AT_START else "/openapi.json")
 class NoCacheStaticFiles(StaticFiles):
     """Serve the UI with revalidation so an updated app.js/styles.css is never paired with stale cached files."""
     async def get_response(self, path, scope):
@@ -163,14 +170,23 @@ def index():
     return HTMLResponse(page, headers={"Cache-Control": "no-cache, must-revalidate"})
 @app.get("/api/health")
 def health():
-    return {"status":"ok","service":"CodeBridge AI","model_default":DEFAULT_MODEL}
+    return {"status":"ok","service":"CodeBridge AI","model_default":DEFAULT_MODEL, **deployment_info()}
 @app.get("/api/models")
 def models(ollama_url: str = DEFAULT_OLLAMA_URL):
+    if is_public_demo():   # never make the server contact a visitor-supplied URL
+        return {"connected": False, "models": [], "error": "Model discovery is disabled in the public demo."}
     return list_models(ollama_url)
 @app.post("/api/scan")
 def scan(request: ScanRequest):
+    path = request.path
+    if is_public_demo():
+        try: path = str(resolve_demo_path(path))
+        except ValueError as exc: raise HTTPException(status_code=400, detail=str(exc))
+    return _perform_scan(path)
+
+def _perform_scan(path: str) -> dict:
     global LATEST_SCAN, LATEST_ANALYSIS, LATEST_PLAN, LATEST_SPECIFICATION
-    try: result = scan_repository(request.path)
+    try: result = scan_repository(path)
     except (ValueError, FileNotFoundError, OSError) as exc: raise HTTPException(status_code=400, detail=str(exc))
     LATEST_SCAN = result
     clear_intel_cache(result["root"])
@@ -183,6 +199,34 @@ def scan(request: ScanRequest):
     _atomic_write_json(out, result)
     _persist_session()
     return {**result, "files": result["files"][:1000]}
+
+
+def _hydrate_demo_state() -> None:
+    """Serverless instances do not share memory, so a demo request cannot rely on an earlier scan having happened on this
+    instance. Load the bundled example if nothing is loaded; it is small and deterministic."""
+    if LATEST_SCAN is None:
+        _perform_scan(str(default_example()))
+
+
+@app.middleware("http")
+async def public_demo_guard(request: Request, call_next):
+    """Public demo mode only: refuse dangerous routes, load the example, add security headers. No-op locally."""
+    if not is_public_demo():
+        return await call_next(request)
+    path = request.url.path
+    reason = demo_block_reason(request.method, path)
+    if reason:
+        response = JSONResponse({"detail": reason}, status_code=403)
+    else:
+        if path.startswith("/api/") and path != "/api/scan":
+            try:
+                await run_in_threadpool(_hydrate_demo_state)
+            except Exception:
+                return JSONResponse({"detail": "The bundled demo example could not be loaded."}, status_code=503, headers=SECURITY_HEADERS)
+        response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers[name] = value
+    return response
 
 @app.post("/api/analyze")
 def analyze():
@@ -265,18 +309,24 @@ def _gate_config() -> Path:
     return _LOCAL_GATE_CONFIG if _LOCAL_GATE_CONFIG.is_file() else _MODELS_CONFIG
 
 def _generation_enabled() -> bool:
+    if is_public_demo():
+        return False   # a public deployment can never enable generation, whatever the environment says
     return generation_enabled(_gate_config(), os.environ)
 
 import logging as _logging
 _gen = generation_status(_gate_config(), os.environ)
 _logging.getLogger("uvicorn.error").info(
-    "Controlled generation: %s", "ENABLED (human approval still required)" if _gen["enabled"]
+    "Controlled generation: %s", "DISABLED (public demo mode)" if is_public_demo() else "ENABLED (human approval still required)" if _gen["enabled"]
     else "DISABLED - run `python scripts/enable_generation.py` and restart (" + _gen["instructions"] + ")")
 
 @app.get("/api/generate/status")
 def generate_status():
     """Whether controlled generation is enabled and, if not, exactly what must be changed deliberately."""
-    return generation_status(_gate_config(), os.environ)
+    status = generation_status(_gate_config(), os.environ)
+    demo = is_public_demo()
+    if demo:
+        status = {**status, "enabled": False, "instructions": GENERATION_DEMO_MESSAGE}
+    return {**status, "demo_mode": demo}
 
 @app.post("/api/generate/preview")
 def generate_preview():

@@ -321,7 +321,22 @@ $("explorer-load").addEventListener("click",loadVisualExplorer);
 /* ---- 04 Controlled MERN generation ---- */
 let genPreview=null;
 function genReady(){$("gen-button").disabled=!(genPreview&&$("gen-reviewer").value.trim()&&$("gen-reason").value.trim()&&(!genPreview.high_risk_flags_requiring_acknowledgement.length||$("gen-ack").checked));}
-async function refreshGenStatus(){try{const st=await api("/api/generate/status");message("gen-status",st.enabled?"Generation is enabled. Every run still needs a fingerprint-bound human approval.":st.instructions,st.enabled?"success":"error");}catch(e){message("gen-status",e.message,"error");}}
+/* Shows, per switch, whether generation's two safety switches are set. Static text defaults to "NOT SET", so the
+   warning stays correct even if the API cannot be reached. Only fixed strings are written (no server text via innerHTML). */
+function paintSwitch(id,ok,okHtml,noHtml){const li=$(id);if(!li)return;const chip=li.querySelector(".chip");chip.textContent=ok?"SET":"NOT SET";chip.className="chip "+(ok?"on":"off");li.querySelector(".sw-text").innerHTML=ok?okHtml:noHtml;}
+function paintGenSwitches(st){
+ paintSwitch("sw-config",!!st.config_flag,"<code>generation_enabled</code> is <code>true</code> in <code>config/models.json</code>","<code>generation_enabled</code> is <code>false</code> in <code>config/models.json</code>");
+ paintSwitch("sw-env",!!st.environment_flag,"<code>CODEBRIDGE_GENERATION_ENABLED=1</code> is set in the server environment","<code>CODEBRIDGE_GENERATION_ENABLED=1</code> was not set in the server environment");
+ const demo=$("sw-demo");if(demo)demo.hidden=!st.demo_mode;
+}
+async function refreshGenStatus(){try{const st=await api("/api/generate/status");paintGenSwitches(st);message("gen-status",st.enabled?"Generation is enabled. Every run still needs a fingerprint-bound human approval.":st.instructions,st.enabled?"success":"error");}catch(e){message("gen-status",e.message,"error");}}
+/* Public demo mode (hosted deployments such as Vercel): label the page and lock the scan path to the bundled example. */
+async function loadDeploymentInfo(){try{const info=await api("/api/health");if(!info.demo_mode)return;
+ $("demo-banner").hidden=false;const ex=(info.demo_examples||[])[0]||"";$("demo-example").textContent=ex;
+ $("top-mode").textContent="Public demo";$("side-mode").textContent="Public demo";
+ $("side-note").textContent="Read-only demo of one bundled example. Run CodeBridge locally to analyse your own code.";
+ const rp=$("repo-path");if(rp&&ex){rp.value=ex;rp.readOnly=true;rp.title="The public demo can only scan its bundled example.";}
+}catch(e){/* health unavailable: stay in local-mode labels */}}
 $("gen-preview-button").addEventListener("click",async()=>{
  const b=$("gen-preview-button");b.disabled=true;genPreview=null;genReady();$("gen-ack-row").hidden=true;$("gen-ack").checked=false;
  try{const d=await api("/api/generate/preview",{method:"POST",body:"{}"});genPreview=d;const risks=d.high_risk_flags_requiring_acknowledgement;
@@ -341,3 +356,4 @@ $("gen-button").addEventListener("click",async()=>{
   $("gen-output").textContent=lines.join("\n");$("gen-output").hidden=false;message("gen-message","Generated for human review. Nothing was built, executed or deployed.","success");}
  catch(e){message("gen-message",e.message,"error");}finally{genReady();}});
 refreshGenStatus();
+loadDeploymentInfo();

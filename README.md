@@ -33,7 +33,7 @@ the original, reporting every match, mismatch and unknown.
 | Mismatches caught in a deliberately flawed target | 4 of 4 mapped contracts |
 | Files in the generated project (server, client, Docker, CI) | 52 |
 | REST endpoints in the backend | 27 |
-| Automated test cases | 133 |
+| Automated test cases | 170 |
 
 How to read these numbers:
 
@@ -156,6 +156,20 @@ still missing. Every run additionally requires a fingerprint-bound human approva
 Generated files are written only to `workspace/generated/<project name>`. CodeBridge never installs, builds or deploys
 them. Review `MIGRATION_REPORT.md` and `DEPLOYMENT.md` in the output before using anything.
 
+## LImitations in Public Demo.
+
+CodeBridge AI is a local-first tool, so a public deployment runs in **public demo mode**: visitors explore one bundled
+example project, read-only. 
+
+| In the public demo | Why |
+|---|---|
+| Only `examples/laravel_blog_fixture` can be scanned | Otherwise visitors could scan the server's own filesystem |
+| Code generation is permanently locked | It writes files, and needs two local switches plus a human approval |
+| Review decisions, parity runs and model or agent calls are blocked | They write records, call visitor-supplied URLs or spend API credits |
+| Interactive API docs (`/docs`) are not served | Smaller public surface |
+| A banner and a generation safety notice are shown to every visitor | Visitors see what is disabled and why |
+
+
 ## API overview
 
 | Area | Endpoints |
@@ -186,10 +200,11 @@ need a model. Cloud provider API keys, if used, are read from environment variab
 python -m unittest discover -s tests -v
 ```
 
-The suite has 133 test cases in 14 modules. They cover the scanner, PHP parsing, every analysis stage, approvals and the
-audit log, generation safety checks (path traversal, symlinks, injection-safe emission, stale approvals) and each parity
-status. In a reference run without the optional FastAPI and tree-sitter packages installed, 127 of the 132 executable
-tests passed, 5 were skipped and none failed. Install `requirements.txt` to run the complete suite.
+The suite has 170 test cases in 15 modules. They cover the scanner, PHP parsing, every analysis stage, approvals and the
+audit log, generation safety checks (path traversal, symlinks, injection-safe emission, stale approvals), each parity
+status, and the public demo mode (path allowlist, blocked routes, serverless workspace, safety notice, Vercel config).
+In a reference run without the optional FastAPI and tree-sitter packages installed, 153 of the 169 executable tests
+passed, 16 were skipped and none failed. Install `requirements.txt` to run the complete suite.
 
 ## Project structure
 
@@ -204,11 +219,14 @@ app/                  FastAPI backend and analysis engines
   target_analysis.py    static analysis of MERN targets
   mern_generator.py     controlled generation
   migration_units.py    review units, approvals, audit chain
+  demo_mode.py          public demo policy (used on Vercel)
   agents/, providers/   optional model routing
+api/                  Vercel serverless entry point
 frontend/             Web interface
 config/               Model and feature settings
 examples/             PHP example, MERN target example, generated sample
 scripts/              Helper scripts
+vercel.json           Vercel routing and function settings
 tests/                Automated tests
 docs/screenshots/     Interface screenshots
 workspace/            Runtime output (git-ignored)

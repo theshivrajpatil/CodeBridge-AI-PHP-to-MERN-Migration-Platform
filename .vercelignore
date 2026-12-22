@@ -1,0 +1,20 @@
+# Files that must never be uploaded to Vercel (this file replaces .gitignore for `vercel deploy` from the CLI).
+.git
+.venv
+venv
+__pycache__
+*.pyc
+.DS_Store
+.env
+.env.*
+!.env.example
+config/models.local.json
+workspace
+tests
+docs
+scripts
+run.sh
+# Only the blog example is analysed by the public demo.
+examples/generated_blog_app
+examples/express_blog_target_fixture
+examples/laravel_dependency_fixture
